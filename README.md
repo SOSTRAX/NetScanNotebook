@@ -30,8 +30,11 @@ This is the part that sets it apart: unlike many network scanners that only list
 - Hostname and NetBIOS resolution
 - MAC-based vendor lookup
 - Common port auditing
+- Open a device's HTTP page from the right-click menu when port 80 is open
 - Green-highlighted new discoveries on rescan
 - Persistent per-device notes keyed by MAC address
+- Automatically select the detected interface/subnet when only one is available
+- Start Scan clears previous results; Rescan retains them for comparison
 - Sortable, filterable results grid
 - Excel / CSV export
 
@@ -51,7 +54,8 @@ This tool is designed for quick local network visibility and organized device tr
 ## Notes
 
 - Built for Windows environments
-- Device notes are saved locally and associated by MAC address, not just IP, which helps preserve context as addresses change
+- Device notes are saved locally and associated only by normalized MAC address, not IP, which helps preserve context as addresses change
+- Notes cannot be persisted until a device's MAC address has been resolved
 - The Clear action resets the active query and sort state
 - Newly discovered devices are highlighted in green during rescans
 
@@ -69,12 +73,12 @@ pip install -r requirements.txt
 ## Run it
 
 ```powershell
-python .\mDNS-NetworkScanner-GUI.py
+python .\NetScanNotebook.py
 ```
 
 ## Version
 
-Current version: 1.0.0
+Current version: 1.0.10
 
 ## License
 

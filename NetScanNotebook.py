@@ -15,11 +15,12 @@ import time
 import ctypes
 import threading
 import csv
+import webbrowser
 from collections import Counter
 from tkinter import messagebox, simpledialog, filedialog
 
 APP_NAME = "NetScanNotebook"
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10"
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
 APP_AUTHOR = "Michael Dietz"
 APP_COMPANY = "SOSTRAX"
@@ -28,12 +29,11 @@ APP_CREDIT = f"Designed by {APP_AUTHOR} · {APP_COMPANY} · {APP_CONTACT}"
 
 RELEASE_NOTES = {
     "version": APP_VERSION,
-    "summary": "Fixed missing VoIP/Yealink phone detection logic and removed UVNC and CSV file-locking subsystems.",
+    "summary": "Improved device-note MAC matching and added quick access to discovered web interfaces.",
     "changes": [
-        "Removed candidate suppression logic that previously filtered out hosts sharing proxy/gateway MAC addresses.",
-        "Included ICMP ping hits directly into candidate discovery, ensuring devices like Yealink phones are always retained.",
-        "Added SIP ports 5060 and 5061 to default port scanning profiles.",
-        "Removed UVNC dependency checks and CSV file lock validations as requested.",
+        "Device notes are now persisted only under a normalized MAC address, preventing IP-based note crossovers.",
+        "Added an Open Web Page right-click action for devices with TCP port 80 open.",
+        "Automatically selects the only detected interface/subnet when exactly one is available.",
     ],
 }
 
@@ -284,13 +284,27 @@ def load_mac_mappings():
             return {}
     return {}
 
+def normalize_mac_address(mac_address):
+    """Returns a canonical colon-separated MAC address, or None if invalid."""
+    if not mac_address or str(mac_address).strip().upper() in {"N/A", "GATEWAY (PROXY)"}:
+        return None
+
+    compact_mac = re.sub(r"[:-]", "", str(mac_address).strip()).upper()
+    if not re.fullmatch(r"[0-9A-F]{12}", compact_mac):
+        return None
+    return ":".join(compact_mac[index:index + 2] for index in range(0, 12, 2))
+
+
 def save_mac_mapping(mac_address, ip_address, note_text):
-    """Saves or updates a MAC/IP note mapping in the persistent JSON store."""
+    """Saves a note under its MAC address; returns False when no MAC is available."""
+    normalized_mac = normalize_mac_address(mac_address)
+    if not normalized_mac:
+        return False
+
     mappings = load_mac_mappings()
-    key = mac_address.upper() if mac_address and mac_address != "N/A" else f"IP:{ip_address}"
-    
-    mappings[key] = {
-        "mac": mac_address,
+
+    mappings[normalized_mac] = {
+        "mac": normalized_mac,
         "last_ip": ip_address,
         "note": note_text,
         "updated": time.strftime("%Y-%m-%d %H:%M:%S")
@@ -299,19 +313,28 @@ def save_mac_mapping(mac_address, ip_address, note_text):
     try:
         with open(MAPPING_FILE, "w", encoding="utf-8") as f:
             json.dump(mappings, f, indent=4)
+        return True
     except Exception as e:
         print(f"Error saving MAC mapping reference file: {e}")
+        return False
 
-def lookup_saved_note(mac_address, ip_address):
-    """Retrieves a previously stored note for a MAC address or IP."""
+def lookup_saved_note(mac_address):
+    """Retrieves a note by MAC address only; legacy IP-keyed notes are ignored."""
+    normalized_mac = normalize_mac_address(mac_address)
+    if not normalized_mac:
+        return ""
+
     mappings = load_mac_mappings()
-    if mac_address and mac_address != "N/A" and mac_address.upper() in mappings:
-        return mappings[mac_address.upper()].get("note", "")
-    
-    ip_key = f"IP:{ip_address}"
-    if ip_key in mappings:
-        return mappings[ip_key].get("note", "")
-        
+    entry = mappings.get(normalized_mac)
+    if entry is not None:
+        return entry.get("note", "")
+
+    # Accept older MAC keys that used hyphens or different casing, without
+    # falling back to IP-based records.
+    for key, value in mappings.items():
+        if normalize_mac_address(key) == normalized_mac:
+            return value.get("note", "")
+
     return ""
 
 
@@ -1032,7 +1055,7 @@ def scan_network_gui(hosts, discovery_mode="fast", status_callback=None, cancel_
         if open_ports != "None":
             methods.append("TCP Port")
 
-        saved_note = lookup_saved_note(real_mac, ip)
+        saved_note = lookup_saved_note(real_mac)
 
         if gateway_mac and mac == gateway_mac:
             vendor_label = f"{vendor if vendor else 'Unknown Vendor'} [Gateway/Proxy]"
@@ -1189,7 +1212,25 @@ class NetworkScannerGUI:
             label="Copy Entire Row (CSV Format)", 
             command=lambda: self.copy_to_clipboard(", ".join(f'"{v}"' for v in values))
         )
+        open_ports = {port.strip() for port in str(values[5]).split(",")} if len(values) > 5 else set()
+        if "80" in open_ports:
+            menu.add_separator()
+            menu.add_command(
+                label="Open Web Page",
+                command=lambda ip_address=values[0]: self.open_device_web_page(ip_address),
+            )
         menu.post(event.x_root, event.y_root)
+
+    def open_device_web_page(self, ip_address):
+        """Opens the device's HTTP page in the system default browser."""
+        try:
+            opened = webbrowser.open(f"http://{ip_address}", new=2)
+            if opened:
+                self.set_status(f"Opened http://{ip_address}", status_type="ready")
+            else:
+                self.set_status(f"Could not open http://{ip_address}", status_type="stopped")
+        except Exception as e:
+            self.set_status(f"Could not open web page for {ip_address}: {e}", status_type="stopped")
 
     def copy_to_clipboard(self, text):
         """Copies text to the system clipboard."""
@@ -1361,7 +1402,7 @@ class NetworkScannerGUI:
 
         combo_values.append("Custom IP / Range / CIDR...")
         self.adapter_combo['values'] = combo_values
-        self.adapter_combo.current(0)
+        self.adapter_combo.current(1 if len(self.adapters) == 1 else 0)
         self.adapter_combo.grid(row=0, column=1, sticky=tk.W, padx=5, pady=(2, 1))
         self.adapter_combo.bind("<<ComboboxSelected>>", self.on_adapter_select)
 
@@ -1649,7 +1690,9 @@ class NetworkScannerGUI:
         if not preserve_existing:
             for item in self.tree.get_children():
                 self.tree.delete(item)
+            self.scan_results = {}
             self.current_display_results = {}
+            self._scan_previous_results = {}
         else:
             self._scan_previous_results = dict(self.scan_results)
 
@@ -1857,9 +1900,16 @@ class NetworkScannerGUI:
             
             if ip_addr in self.scan_results:
                 self.scan_results[ip_addr]["notes"] = cleaned_note
-            
-            save_mac_mapping(mac_addr, ip_addr, cleaned_note)
-            self.set_status(f"Saved note for {ip_addr} ({mac_addr}) to mapping reference file.", status_type="ready")
+            if ip_addr in self.current_display_results:
+                self.current_display_results[ip_addr]["notes"] = cleaned_note
+
+            if save_mac_mapping(mac_addr, ip_addr, cleaned_note):
+                self.set_status(f"Saved note for MAC {normalize_mac_address(mac_addr)} to mapping reference file.", status_type="ready")
+            else:
+                self.set_status(
+                    f"Updated note for {ip_addr} in the current results only; a resolved MAC address is required to persist it.",
+                    status_type="stopped",
+                )
 
     def export_to_excel(self):
         if not self.scan_results and not self.tree.get_children():
