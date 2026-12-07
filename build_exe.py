@@ -1,18 +1,21 @@
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent
-script = ROOT / "mDNS-NetworkScanner-GUI.py"
+script = ROOT / "NetScanNotebook.py"
 icon = ROOT / "app_icon.ico"
 
 cmd = [
-    "pyinstaller",
+    sys.executable,
+    "-m",
+    "PyInstaller",
     "--onefile",
     "--windowed",
     "--noconsole",
     "--clean",
     "--name",
-    "mDNS-NetworkScanner",
+    "NetScanNotebook",
     "--icon",
     str(icon),
     str(script),
